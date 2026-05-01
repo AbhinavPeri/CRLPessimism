@@ -1,0 +1,17 @@
+[project]
+name = "crlpessimismtest"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.12"
+dependencies = [
+    "flashbax>=0.1.3",
+    "flax>=0.12.7",
+    "jax[cuda13]",
+    "pointax",
+    "rich>=13",
+    "tyro>=0.8",
+    "wandb>=0.16",
+]
+
+[tool.uv.sources]
+pointax = { git = "https://github.com/riiswa/pointax.git" }

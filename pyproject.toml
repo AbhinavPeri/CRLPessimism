@@ -7,8 +7,12 @@ dependencies = [
     "flashbax>=0.1.3",
     "flax>=0.12.7",
     "jax[cuda13]",
+    "nvtx>=0.2",
     "pointax",
     "rich>=13",
+    "setuptools<81",
+    "tensorboard>=2.20.0",
+    "tensorboard-plugin-profile==2.22.1",
     "tyro>=0.8",
     "wandb>=0.16",
 ]

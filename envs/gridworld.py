@@ -43,6 +43,7 @@ class MapLayout(str, Enum):
     TWO_ROOMS = "two_rooms"
     HALLWAY = "hallway"
     LARGE_OPEN = "large_open"
+    BIG_MAZE = "big_maze"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -126,6 +127,36 @@ x                      x
 x                      x
 xxxxxxxxxxxxxxxxxxxxxxxx"""
 
+# 25 cols x 25 rows zigzag corridor. Horizontal walls at rows 4, 8, 12, 16, 20
+# with doors alternating right/left/right/left/right. Shortest path from
+# (1, 1) to (23, 23) is ~132 cells — > 100 actions even on the optimal route.
+_BIG_MAZE_MAP = """
+xxxxxxxxxxxxxxxxxxxxxxxxx
+x                       x
+x                       x
+x                       x
+xxxxxxxxxxxxxxxxxxxxxxx x
+x                       x
+x                       x
+x                       x
+x xxxxxxxxxxxxxxxxxxxxxxx
+x                       x
+x                       x
+x                       x
+xxxxxxxxxxxxxxxxxxxxxxx x
+x                       x
+x                       x
+x                       x
+x xxxxxxxxxxxxxxxxxxxxxxx
+x                       x
+x                       x
+x                       x
+xxxxxxxxxxxxxxxxxxxxxxx x
+x                       x
+x                       x
+x                       x
+xxxxxxxxxxxxxxxxxxxxxxxxx"""
+
 
 LAYOUTS: dict[MapLayout, LayoutSpec] = {
     MapLayout.FOUR_ROOMS: LayoutSpec(_FOUR_ROOMS_MAP, (4, 1), (8, 9)),
@@ -133,6 +164,7 @@ LAYOUTS: dict[MapLayout, LayoutSpec] = {
     MapLayout.TWO_ROOMS: LayoutSpec(_TWO_ROOMS_MAP, (3, 1), (3, 11)),
     MapLayout.HALLWAY: LayoutSpec(_HALLWAY_MAP, (2, 1), (2, 11)),
     MapLayout.LARGE_OPEN: LayoutSpec(_LARGE_OPEN_MAP, (1, 1), (14, 22)),
+    MapLayout.BIG_MAZE: LayoutSpec(_BIG_MAZE_MAP, (1, 1), (23, 23)),
 }
 
 

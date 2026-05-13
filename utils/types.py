@@ -1,43 +1,45 @@
-"""Pytree types that flow through the training loop."""
-from typing import Any, NamedTuple, TypedDict
+"""Pytree types shared across all experiments."""
+from typing import Any, Mapping, NamedTuple, Protocol
 
-import jax.numpy as jnp
-from flax import struct
-from flax.training.train_state import TrainState
+import jax
 
-from models.networks import Encoder
-
-
-@struct.dataclass
-class TrainingState:
-    """Frozen pytree — threads cleanly through jax.lax.scan / jit / vmap.
-
-    Mutate via `state.replace(field=new_value)`; `+=` and attribute assignment
-    are not supported on frozen flax structs.
-    """
-
-    env_steps: jnp.ndarray
-    gradient_steps: jnp.ndarray
-    critic_state: TrainState
-
-
-class CriticParams(TypedDict):
-    """Param tree for the contrastive critic. Keys are required."""
-    sa_encoder: Any
-    g_encoder: Any
-
-
-class CriticNetworks(TypedDict):
-    """Encoder modules for the contrastive critic. Keys are required."""
-    sa_encoder: Encoder
-    g_encoder: Encoder
+State = jax.Array
+Goal = jax.Array
+Observation = jax.Array
+Action = jax.Array
+PRNGKey = jax.Array
+Extra = Mapping[str, Any]
 
 
 class Transition(NamedTuple):
-    """Container for a transition."""
+    """Container for a transition.
 
-    observation: jnp.ndarray
-    action: jnp.ndarray
-    reward: jnp.ndarray
-    discount: jnp.ndarray
-    extras: jnp.ndarray = ()
+    `discount` is 0 iff this step ended the episode — used as both the
+    bootstrap multiplier (no future value past terminal) and the episode-end
+    signal that downstream code reads to detect trajectory boundaries.
+    """
+
+    observation: Observation
+    action: Action
+    reward: jax.Array
+    discount: jax.Array
+    extras: jax.Array = ()
+
+
+class GCPolicy(Protocol):
+    """Goal-conditioned policy: (params, state, goal, key) -> action.
+
+    `params` is a pytree (or None for stateless policies like random). Taking
+    params at call time — rather than capturing them in a closure — keeps the
+    function identity stable across calls so JAX's jit cache can reuse the
+    compiled XLA program when params change.
+    """
+
+    def __call__(
+            self,
+            params: Any,
+            state: State,
+            goal: Goal,
+            key: PRNGKey,
+    ) -> Action:
+        pass

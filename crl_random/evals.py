@@ -16,38 +16,40 @@ import pointax
 from gymnax.environments import environment
 from matplotlib.figure import Figure
 
-from config import TrainingConfig
+from crl_random.losses import energy_fn
+from crl_random.networks import CriticNetworks, CriticParams
+from envs.env_factory import EnvSpec
 from envs.gridworld import GridWorld
-from training.critic_losses import energy_fn
-from utils.types import CriticNetworks, CriticParams
 
 PointmassBins: int = 64
 
-HeatmapRenderer = Callable[[CriticParams], Figure]
+HeatmapRenderer = Callable[[CriticParams, jax.Array], Figure]
 
 
 def make_critic_heatmap_renderer(
-    cfg: TrainingConfig,
     env: environment.Environment,
     env_params: environment.EnvParams,
     networks: CriticNetworks,
+    *,
+    env_spec: EnvSpec,
+    energy_fn_name: str,
 ) -> HeatmapRenderer:
-    """Dispatch to the env-specific renderer for `cfg.env_spec`.
+    """Dispatch to the env-specific renderer for `env_spec`.
 
     Prefix-matched on `gridworld` / `pointmass` so any layout (open, maze, ...)
     routes to the right renderer.
     """
-    if cfg.env_spec.startswith("gridworld"):
-        return _gridworld_renderer(cfg, env, networks)
-    if cfg.env_spec.startswith("pointmass"):
-        return _pointmass_renderer(cfg, env, env_params, networks)
-    raise ValueError(f"No heatmap renderer for env_spec={cfg.env_spec!r}")
+    if env_spec.startswith("gridworld"):
+        return _gridworld_renderer(env, networks, energy_fn_name)
+    if env_spec.startswith("pointmass"):
+        return _pointmass_renderer(env, env_params, networks, energy_fn_name)
+    raise ValueError(f"No heatmap renderer for env_spec={env_spec!r}")
 
 
 def _gridworld_renderer(
-    cfg: TrainingConfig,
     env: GridWorld,
     networks: CriticNetworks,
+    energy_fn_name: str,
 ) -> HeatmapRenderer:
     env_map = np.asarray(env.env_map)
     H, W = env_map.shape
@@ -59,7 +61,7 @@ def _gridworld_renderer(
     goal_yx = np.asarray(env.goal_fixed)
     start_obs = jnp.asarray(start_yx, jnp.float32)
     # Discrete action 0 (up); training-side concat treats actions as a single
-    # scalar feature (see network_factory + critic_losses).
+    # scalar feature (see networks + losses).
     start_action = jnp.zeros((1,), jnp.float32)
     sa_input = jnp.concatenate([start_obs, start_action])[None]
 
@@ -67,16 +69,25 @@ def _gridworld_renderer(
     def compute_energy(critic_params: CriticParams) -> jax.Array:
         sa_repr = networks["sa_encoder"].apply(critic_params["sa_encoder"], sa_input)
         g_repr = networks["g_encoder"].apply(critic_params["g_encoder"], goal_obs)
-        e = energy_fn(cfg.energy_fn, sa_repr[:, None, :], g_repr[None, :, :])
+        e = energy_fn(energy_fn_name, sa_repr[:, None, :], g_repr[None, :, :])
         return e[0].reshape(H, W)
 
-    def render(critic_params: CriticParams) -> Figure:
+    def render(critic_params: CriticParams, sampled_obs: jax.Array) -> Figure:
         energy = np.asarray(compute_energy(critic_params))
         masked = np.where(env_map, energy, np.nan)
+        sampled = np.asarray(sampled_obs)
 
         fig, ax = plt.subplots(figsize=(max(W * 0.4, 4), max(H * 0.4, 3)))
         ax.imshow(1 - env_map, cmap="Greys", vmin=0, vmax=1)
         im = ax.imshow(masked, cmap="viridis")
+        # Gridworld obs is (y, x); imshow's pixel space is (col, row) = (x, y).
+        # Jitter ±0.3 cell to spread within-cell stacks; alpha builds density.
+        jitter = (np.random.rand(*sampled.shape[:1] + (2,)) - 0.5) * 0.6
+        ax.scatter(
+            sampled[:, 1] + jitter[:, 0], sampled[:, 0] + jitter[:, 1],
+            c="red", s=25, alpha=0.5, zorder=2.5, linewidths=0,
+            label=f"buffer obs (n={len(sampled)})",
+        )
         ax.scatter(start_yx[1], start_yx[0], c="red", s=140, marker="o",
                    edgecolors="white", linewidths=1.5, label="start", zorder=3)
         ax.scatter(goal_yx[1], goal_yx[0], c="lime", s=180, marker="*",
@@ -93,10 +104,10 @@ def _gridworld_renderer(
 
 
 def _pointmass_renderer(
-    cfg: TrainingConfig,
     env: pointax.PointMazeEnv,
     env_params: pointax.EnvParams,
     networks: CriticNetworks,
+    energy_fn_name: str,
 ) -> HeatmapRenderer:
     maze_map = np.asarray(env_params.maze_map)
     map_h, map_w = maze_map.shape
@@ -139,18 +150,25 @@ def _pointmass_renderer(
     def compute_energy(critic_params: CriticParams) -> jax.Array:
         sa_repr = networks["sa_encoder"].apply(critic_params["sa_encoder"], sa_input)
         g_repr = networks["g_encoder"].apply(critic_params["g_encoder"], grid_obs)
-        e = energy_fn(cfg.energy_fn, sa_repr[:, None, :], g_repr[None, :, :])
+        e = energy_fn(energy_fn_name, sa_repr[:, None, :], g_repr[None, :, :])
         return e[0].reshape(PointmassBins, PointmassBins)
 
     extent = (x_min, x_max, y_min, y_max)
 
-    def render(critic_params: CriticParams) -> Figure:
+    def render(critic_params: CriticParams, sampled_obs: jax.Array) -> Figure:
         energy = np.asarray(compute_energy(critic_params))
         masked = np.where(open_mask, energy, np.nan)
+        sampled = np.asarray(sampled_obs)
 
         fig, ax = plt.subplots(figsize=(map_w * 0.4, map_h * 0.4))
         ax.imshow(maze_map, cmap="Greys", vmin=0, vmax=1, extent=extent, alpha=0.5)
         im = ax.imshow(masked, cmap="viridis", extent=extent)
+        # Pointmass obs is (x, y, vx, vy, gx, gy) in world coords matching extent.
+        ax.scatter(
+            sampled[:, 0], sampled[:, 1],
+            c="red", s=20, alpha=0.5, zorder=2.5, linewidths=0,
+            label=f"buffer obs (n={len(sampled)})",
+        )
         ax.scatter(*start_pos, c="red", s=140, marker="o", edgecolors="white",
                    linewidths=1.5, label="start", zorder=3)
         ax.scatter(*goal_pos, c="lime", s=180, marker="*", edgecolors="black",

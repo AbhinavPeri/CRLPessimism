@@ -2,7 +2,7 @@
 
 Two flavors of update are exposed:
   - `make_update_critic` — combined value-and-grad + optimizer step. Used by
-    the production loop in main.py inside the lax.scan.
+    the production loop in runner.py inside the lax.scan.
   - `make_critic_value_and_grad` + `critic_apply_gradients` — split into two
     pieces so profile.py can put nvtx bands around each independently.
 """
@@ -11,8 +11,9 @@ from typing import Any, Callable
 import jax
 import jax.numpy as jnp
 
-from config import TrainingConfig
-from utils.types import CriticNetworks, CriticParams, TrainingState, Transition
+from crl_curiosity.config import TrainingConfig
+from crl_curiosity.networks import CriticNetworks, CriticParams, TrainingState
+from utils.types import Transition
 
 
 def energy_fn(name, x, y):

@@ -2,3 +2,4 @@ checkpoints/
 wandb/
 .idea/
 __pycache__
+.fleet/

@@ -1,12 +1,7 @@
 from dataclasses import dataclass
-from typing import Literal, Optional
+from typing import Optional
 
-EnvSpec = Literal[
-    "gridworld-open",
-    "gridworld-maze",
-    "pointmass-open",
-    "pointmass-maze",
-]
+from envs.env_factory import EnvSpec
 
 
 @dataclass
@@ -44,9 +39,8 @@ class TrainingConfig:
     wandb_run_name: Optional[str] = None
     wandb_mode: str = "online"       # "online" | "offline" | "disabled"
     checkpoint_dir: str = "checkpoints"
-    checkpoint_every: int = 500      # save every N gradient steps; 0 = only final
 
-    # Profiling (consumed by profile.py only). Production main.py ignores these.
+    # Profiling (consumed by profile.py only). Production runner.py ignores these.
     profile_dir: str = "profile_logs"
     profile_blocks: int = 2          # number of nvtx-bracketed profile blocks
     profile_iters: int = 50          # python-loop iterations inside each block

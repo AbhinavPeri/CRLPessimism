@@ -1,34 +1,36 @@
-"""Profile-mode entry point.
+"""Profile-mode entry point for crl_random.
 
-Drops the outer @jax.jit + lax.scan from main.py and replaces it with a Python
-for-loop. Each section (buffer_sample, critic_value_and_grad, optimizer_step)
-is its own jitted op bracketed by an nvtx.annotate band, with a
-block_until_ready barrier so the GPU work completes before the band closes —
+Drops the outer @jax.jit + lax.scan from runner.py and replaces it with a
+Python for-loop. Each section (buffer_sample, critic_value_and_grad,
+optimizer_step) is its own jitted op bracketed by an nvtx.annotate band, with
+a block_until_ready barrier so the GPU work completes before the band closes —
 otherwise async dispatch would smear timings across the next band.
 
 Trade-off: dropping the outer jit + scan loses cross-step fusion and adds
-Python overhead per step, so absolute SPS is lower than main.py. But the
+Python overhead per step, so absolute SPS is lower than runner.py. But the
 ratio between sections is what matters for finding bottlenecks.
 
 Run under nsys to capture the timeline:
 
     nsys profile --trace=cuda,nvtx,osrt -o profile_logs/run \\
-        python profile.py --eval-every 50 --profile-blocks 2
+        python -m crl_random.profile --eval-every 50 --profile-blocks 2
 
 (`--eval-every` is unused here; `--profile-iters` controls the per-block step
 count.)
 """
+from math import ceil
+
 import jax
 import jax.random
 import nvtx
 import tyro
 
-from config import TrainingConfig
+from crl_random.config import TrainingConfig
+from crl_random.losses import critic_apply_gradients, make_critic_value_and_grad
+from crl_random.networks import initialize_networks
 from envs.env_factory import make_env
-from models.network_factory import initialize_networks
-from training.buffer_factory import initialize_replay_buffer
-from training.critic_losses import critic_apply_gradients, make_critic_value_and_grad
-from training.rollout import make_prefill
+from utils.buffer import initialize_replay_buffer
+from utils.rollout import make_prefill, make_random_policy
 
 
 def profile_crl_critic(cfg: TrainingConfig) -> None:
@@ -42,7 +44,11 @@ def profile_crl_critic(cfg: TrainingConfig) -> None:
     training_state, networks = initialize_networks(net_key, obs_space, action_space, cfg)
     replay_buffer, buffer_state = initialize_replay_buffer(obs_space, action_space, cfg)
 
-    prefill = make_prefill(cfg, env, env_params, action_space, replay_buffer)
+    prefill = make_prefill(
+        env, env_params, make_random_policy(action_space), replay_buffer,
+        num_envs=cfg.num_envs, traj_length=cfg.traj_length,
+        n_prefill_chunks=ceil(cfg.replay_capacity / cfg.num_envs),
+    )
     # Compile prefill without running it, so the timed band below contains
     # only the actual collect_chunks GPU work — not tracing + XLA compile.
     # Calling prefill twice would add the trajectories to the buffer twice;
@@ -50,7 +56,7 @@ def profile_crl_critic(cfg: TrainingConfig) -> None:
     prefill.lower(prefill_key, buffer_state, training_state).compile()
     with nvtx.annotate("prefill", color="yellow"):
         prefill_key, buffer_state, training_state = prefill(
-            prefill_key, buffer_state, training_state
+            prefill_key, buffer_state, training_state, None,
         )
         jax.block_until_ready(training_state.env_steps)
     assert bool(replay_buffer.can_sample(buffer_state)), (

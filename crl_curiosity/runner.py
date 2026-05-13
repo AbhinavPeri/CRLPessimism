@@ -1,10 +1,11 @@
-"""Production training entry point.
+"""Production training entry point for crl_random.
 
 For per-section profiling (nvtx-bracketed Python loop with individually-jitted
 sub-ops), run profile.py instead.
 """
 import dataclasses
 import time
+from math import ceil
 from pathlib import Path
 
 import jax
@@ -22,15 +23,14 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
-from config import TrainingConfig
+from crl_curiosity.config import TrainingConfig
+from crl_curiosity.evals import make_critic_heatmap_renderer
+from crl_curiosity.losses import make_update_critic
+from crl_curiosity.networks import TrainingState, initialize_networks
 from envs.env_factory import make_env
-from evals.critic_heatmap import make_critic_heatmap_renderer
-from models.network_factory import initialize_networks
-from training.buffer_factory import initialize_replay_buffer
-from training.critic_losses import make_update_critic
-from training.rollout import make_prefill
+from utils.buffer import initialize_replay_buffer
+from utils.rollout import make_prefill, make_random_policy
 from utils.serialization import save_pytree
-from utils.types import TrainingState
 
 
 def train_crl_critic(cfg: TrainingConfig) -> TrainingState:
@@ -54,20 +54,37 @@ def train_crl_critic(cfg: TrainingConfig) -> TrainingState:
     env, env_params = make_env(cfg.env_spec)
     obs_space = env.observation_space(env_params)
     action_space = env.action_space(env_params)
+    random_policy = make_random_policy(action_space)
 
     training_state, networks = initialize_networks(net_key, obs_space, action_space, cfg)
     replay_buffer, buffer_state = initialize_replay_buffer(obs_space, action_space, cfg)
 
     update_critic = make_update_critic(cfg, networks)
-    prefill = make_prefill(cfg, env, env_params, action_space, replay_buffer)
-    render_heatmap = make_critic_heatmap_renderer(cfg, env, env_params, networks)
+    prefill = make_prefill(
+        env, env_params, random_policy, replay_buffer,
+        num_envs=cfg.num_envs, traj_length=cfg.traj_length,
+        n_prefill_chunks=ceil(cfg.replay_capacity / cfg.num_envs),
+    )
+    render_heatmap = make_critic_heatmap_renderer(
+        env, env_params, networks,
+        env_spec=cfg.env_spec, energy_fn_name=cfg.energy_fn,
+    )
 
     prefill_key, buffer_state, training_state = prefill(
-        prefill_key, buffer_state, training_state
+        prefill_key, buffer_state, training_state, None,
     )
     assert bool(replay_buffer.can_sample(buffer_state)), (
         "prefill did not satisfy replay_min_size"
     )
+
+    # Buffer is static after prefill (no continuous collection), so sample the
+    # viz overlay once and reuse — keeps the dot pattern stable across blocks.
+    key, viz_key, viz_sub_key = jax.random.split(key, 3)
+    viz_batch = replay_buffer.sample(buffer_state, viz_key).experience
+    flat_obs = viz_batch.observation.reshape(-1, viz_batch.observation.shape[-1])
+    n_sample = max(1, flat_obs.shape[0] // 10)
+    idx = jax.random.randint(viz_sub_key, (n_sample,), 0, flat_obs.shape[0])
+    sampled_obs = flat_obs[idx]
 
     @jax.jit
     def run_eval_block(key, training_state):
@@ -111,7 +128,7 @@ def train_crl_critic(cfg: TrainingConfig) -> TrainingState:
             metrics_means = {
                 k: float(jnp.mean(v)) for k, v in metrics_history.items()
             }
-            heatmap_fig = render_heatmap(training_state.critic_state.params)
+            heatmap_fig = render_heatmap(training_state.critic_state.params, sampled_obs)
             wandb.log(
                 {
                     **metrics_means,

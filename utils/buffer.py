@@ -1,4 +1,4 @@
-from typing import Tuple
+from typing import Protocol, Tuple
 
 import flashbax as fbx
 import jax
@@ -6,14 +6,20 @@ import jax.numpy as jnp
 from flashbax.buffers.trajectory_buffer import BufferState, TrajectoryBuffer
 from gymnax.environments.spaces import Space
 
-from config import TrainingConfig
 from utils.types import Transition
+
+
+class BufferConfig(Protocol):
+    traj_length: int
+    replay_capacity: int
+    replay_min_size: int
+    replay_batch_size: int
 
 
 def initialize_replay_buffer(
     obs_space: Space,
     action_space: Space,
-    cfg: TrainingConfig,
+    cfg: BufferConfig,
 ) -> Tuple[TrajectoryBuffer, BufferState]:
     """Build a flashbax item-buffer where each item is a length-K trajectory.
 

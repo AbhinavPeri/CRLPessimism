@@ -203,24 +203,52 @@ def _make_chain_oracle(env: ChainEnv) -> Tuple[GCPolicy, np.ndarray]:
     return policy_fn, dist
 
 
-def make_optimal_policy(env, env_params) -> Tuple[GCPolicy, np.ndarray]:
+def _wrap_epsilon_greedy(policy_fn: GCPolicy, action_space, epsilon: float) -> GCPolicy:
+    """Wrap a greedy policy with ε-greedy exploration. With probability
+    epsilon, return a uniformly random action from action_space; otherwise
+    return the greedy action. `key` (required for sampling) is the same one
+    passed into the greedy fn — the underlying greedy oracles ignore it,
+    so reusing is safe.
+    """
+    def eps_policy(params, obs, goal, key):
+        coin_key, rand_key = jax.random.split(key)
+        greedy = policy_fn(params, obs, goal, key)
+        random = action_space.sample(rand_key)
+        choose_random = jax.random.uniform(coin_key) < epsilon
+        return jnp.where(choose_random, random, greedy)
+    return eps_policy
+
+
+def make_optimal_policy(
+    env, env_params, *, epsilon: float = 0.0,
+) -> Tuple[GCPolicy, np.ndarray]:
     """Build an oracle policy for any env in this repo.
 
     Returns (policy_fn, dist_table). policy_fn has signature
-    `(params, obs, goal, key) -> action` matching GCPolicy; params/goal/key
-    are ignored (the oracle is deterministic and uses env's fixed goal).
-    dist_table is a numpy distance array — (length,) for chain, (H, W) for
-    grids — useful as a ground-truth value function overlay.
+    `(params, obs, goal, key) -> action` matching GCPolicy; params/goal are
+    ignored (the oracle is deterministic and uses env's fixed goal). When
+    `epsilon > 0`, the policy is ε-greedy — with probability `epsilon` it
+    returns a uniform random action from `env.action_space(env_params)`,
+    otherwise the BFS-greedy action. dist_table is a numpy distance array —
+    (length,) for chain, (H, W) for grids — useful as a ground-truth value
+    function overlay.
     """
     if isinstance(env, ChainEnv):
-        return _make_chain_oracle(env)
-    if isinstance(env, PointSpiralEnv):
-        return _make_point_spiral_oracle(env)
-    if isinstance(env, GridWorld):
-        return _make_gridworld_oracle(env)
-    if hasattr(env_params, "maze_map") and hasattr(env_params, "x_map_center"):
-        return _make_pointmass_oracle(env, env_params)
-    raise ValueError(
-        f"No oracle policy implemented for env type {type(env).__name__}. "
-        f"Supported: ChainEnv, PointSpiralEnv, GridWorld, pointax.PointMazeEnv."
-    )
+        policy_fn, dist = _make_chain_oracle(env)
+    elif isinstance(env, PointSpiralEnv):
+        policy_fn, dist = _make_point_spiral_oracle(env)
+    elif isinstance(env, GridWorld):
+        policy_fn, dist = _make_gridworld_oracle(env)
+    elif hasattr(env_params, "maze_map") and hasattr(env_params, "x_map_center"):
+        policy_fn, dist = _make_pointmass_oracle(env, env_params)
+    else:
+        raise ValueError(
+            f"No oracle policy implemented for env type {type(env).__name__}. "
+            f"Supported: ChainEnv, PointSpiralEnv, GridWorld, pointax.PointMazeEnv."
+        )
+
+    if epsilon > 0.0:
+        policy_fn = _wrap_epsilon_greedy(
+            policy_fn, env.action_space(env_params), epsilon,
+        )
+    return policy_fn, dist

@@ -36,6 +36,7 @@ from rich.progress import (
 from crl_optimism.config import TrainingConfig
 from crl_optimism.evals import (
     make_critic_heatmap_renderer,
+    make_mi_diagnostics_renderer,
     make_rollout_video_renderer,
     sample_obs_for_overlay,
 )
@@ -80,13 +81,30 @@ def train_crl(cfg: TrainingConfig) -> TrainingState:
     training_state, networks = initialize_networks(net_key, env, env_params, cfg)
     replay_buffer, buffer_state = initialize_replay_buffer(obs_space, action_space, cfg)
 
-    # Build the policy fn ONCE (signature: (params, obs, goal, key) -> action).
+    # Build the policy fns ONCE (signature: (params, obs, goal, key) -> action).
     # Same Python object across all calls — params flow at runtime so changing
     # actor weights doesn't trigger a recompile in any consumer.
-    random_policy_fn = lambda _params, _obs, _goal, _key : action_space.sample(_key)
-    policy_fn = make_policy(networks, action_space)
-    # policy_fn, _oracle_dist = make_optimal_policy(env, env_params)
-    # random_policy_fn = policy_fn
+    #   random_policy_fn — always used for prefill + the warmup phase.
+    #   policy_fn        — used for online collection after warmup; selected by
+    #                      cfg.behavior_policy.
+    random_policy_fn = lambda _params, _obs, _goal, _key: action_space.sample(_key)
+    match cfg.behavior_policy:
+        case "random":
+            policy_fn = random_policy_fn
+        case "optimal":
+            policy_fn, _oracle_dist = make_optimal_policy(
+                env, env_params, epsilon=cfg.oracle_epsilon,
+            )
+        case "learned":
+            policy_fn = make_policy(networks, action_space)
+        case other:
+            raise ValueError(
+                f"unknown behavior_policy={other!r} "
+                f"(expected 'random' | 'optimal' | 'learned')"
+            )
+    _log(f"behavior_policy={cfg.behavior_policy}"
+         + (f" (oracle_epsilon={cfg.oracle_epsilon})"
+            if cfg.behavior_policy == "optimal" else ""))
 
     _log("build update / collect / render closures")
     prefill = make_prefill(
@@ -116,18 +134,31 @@ def train_crl(cfg: TrainingConfig) -> TrainingState:
         env_spec=cfg.env_spec, max_steps=cfg.traj_length,
         frame_stride=cfg.video_frame_stride,
     )
+    # MI diagnostic — None for envs that don't have a discrete binner yet
+    # (pointmass, spiral). Runner branches on this below.
+    mi_compute, mi_draw = make_mi_diagnostics_renderer(
+        env, env_params, replay_buffer,
+        env_spec=cfg.env_spec, gamma=cfg.gamma,
+    )
+    has_mi = mi_compute is not None
 
     @jax.jit
     @chex.assert_max_traces(n=1)
     def eval_compute(key, training_state, buffer_state):
         """One jitted dispatch for all eval GPU compute: overlay sample +
-        max_a Q(s,a,g) heatmap + rollout for the video. Returns plain JAX
-        arrays; matplotlib draws on the host afterwards."""
-        key, viz_key, video_key = jax.random.split(key, 3)
+        max_a Q(s,a,g) heatmap + rollout for the video + (optional) MI
+        diagnostic batch. Returns plain JAX arrays; matplotlib draws on the
+        host afterwards."""
+        key, viz_key, video_key, mi_key = jax.random.split(key, 4)
         sampled_obs = sample_obs_for_overlay(replay_buffer, buffer_state, viz_key)
         v = heatmap_compute(training_state.critic_state.params)
         obs_traj, term_traj = video_compute(training_state.actor_state.params, video_key)
-        return key, sampled_obs, v, obs_traj, term_traj
+        if has_mi:
+            mi_obs, mi_actions = mi_compute(buffer_state, mi_key)
+        else:
+            mi_obs = jnp.zeros((0,), jnp.float32)
+            mi_actions = jnp.zeros((0,), jnp.int32)
+        return key, sampled_obs, v, obs_traj, term_traj, mi_obs, mi_actions
 
     _log(f"prefill ({cfg.replay_min_size} trajectories)")
     t0 = time.time()
@@ -208,6 +239,7 @@ def train_crl(cfg: TrainingConfig) -> TrainingState:
     log_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="render")
 
     def render_and_log(block_idx, v_np, sampled_obs_np, obs_traj_np, term_traj_np,
+                       mi_obs_np, mi_actions_np,
                        metrics_means, sps, env_steps_val, grad_steps_val):
         """Runs in background thread. Inputs are pre-materialized numpy arrays
         to avoid touching JAX state from a non-main thread."""
@@ -215,21 +247,24 @@ def train_crl(cfg: TrainingConfig) -> TrainingState:
             t0 = time.time()
             heatmap_fig = heatmap_draw(v_np, sampled_obs_np)
             frames, n_actual = video_draw(obs_traj_np, term_traj_np)
+            mi_fig = mi_draw(mi_obs_np, mi_actions_np) if has_mi else None
             draw_dt = time.time() - t0
 
-            wandb.log(
-                {
-                    **metrics_means,
-                    "sps": sps,
-                    "env_steps": env_steps_val,
-                    "gradient_steps": grad_steps_val,
-                    "critic_heatmap": wandb.Image(heatmap_fig),
-                    "rollout_video": wandb.Video(frames, fps=15, format="mp4"),
-                    "rollout_length": n_actual,
-                },
-                step=grad_steps_val,
-            )
+            payload = {
+                **metrics_means,
+                "sps": sps,
+                "env_steps": env_steps_val,
+                "gradient_steps": grad_steps_val,
+                "critic_heatmap": wandb.Image(heatmap_fig),
+                "rollout_video": wandb.Video(frames, fps=15, format="mp4"),
+                "rollout_length": n_actual,
+            }
+            if mi_fig is not None:
+                payload["mi_diagnostics"] = wandb.Image(mi_fig)
+            wandb.log(payload, step=grad_steps_val)
             plt.close(heatmap_fig)
+            if mi_fig is not None:
+                plt.close(mi_fig)
             _log(f"block {block_idx}/{n_blocks-1}: render+log={draw_dt:.1f}s [bg]")
         except Exception:
             # Thread exceptions vanish silently otherwise — surface them.
@@ -260,7 +295,8 @@ def train_crl(cfg: TrainingConfig) -> TrainingState:
 
                 # Single jitted GPU dispatch for all eval compute.
                 t0 = time.time()
-                key, sampled_obs, v, obs_traj, term_traj = eval_compute(
+                (key, sampled_obs, v, obs_traj, term_traj,
+                 mi_obs, mi_actions) = eval_compute(
                     key, training_state, buffer_state,
                 )
                 # Materialize to numpy on the main thread so the bg thread
@@ -271,12 +307,15 @@ def train_crl(cfg: TrainingConfig) -> TrainingState:
                 sampled_obs_np = np.asarray(sampled_obs)
                 obs_traj_np = np.asarray(obs_traj)
                 term_traj_np = np.asarray(term_traj)
+                mi_obs_np = np.asarray(mi_obs) if has_mi else None
+                mi_actions_np = np.asarray(mi_actions) if has_mi else None
                 eval_compute_dt = time.time() - t0
 
                 env_steps_val = int(training_state.env_steps)
                 log_executor.submit(
                     render_and_log, block, v_np, sampled_obs_np, obs_traj_np,
-                    term_traj_np, metrics_means, sps, env_steps_val, cur_grad_steps,
+                    term_traj_np, mi_obs_np, mi_actions_np,
+                    metrics_means, sps, env_steps_val, cur_grad_steps,
                 )
                 _log(f"block {block}/{n_blocks-1}: train={block_dt:.1f}s "
                      f"eval_compute={eval_compute_dt:.2f}s "

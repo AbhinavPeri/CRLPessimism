@@ -48,9 +48,12 @@ def contrastive_loss_fn(name, logits):
             - jax.nn.logsumexp(logits, axis=0)
         )
     elif name == "binary_nce":
-        # Sigmoid BCE with identity labels: positive on diagonal (matched
-        # state/future-state pairs), negative off-diagonal. Matches JaxGCRL.
-        # Equivalent to optax.sigmoid_binary_cross_entropy(logits, eye(B)).
+        # Sigmoid BCE with identity labels: positives on the diagonal
+        # (matched (s,a)/future-g pairs) get pushed up, off-diagonal negatives
+        # get pushed down. Mirrors JaxGCRL's implementation; equivalent to
+        # optax.sigmoid_binary_cross_entropy(logits, jnp.eye(B)).
+        # The previous form `-mean(sigmoid(logits))` was broken — it has no
+        # positive/negative distinction and just pushes ALL logits to +∞.
         labels = jnp.eye(logits.shape[0])
         return jnp.mean(
             -labels * jax.nn.log_sigmoid(logits)

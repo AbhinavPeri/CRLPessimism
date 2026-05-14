@@ -41,6 +41,15 @@ class _PointMazeNoGoalEnv(_PointMazeEnv):
 EnvSpec = Literal[
     "gridworld-open",
     "gridworld-maze",
+    "gridworld-umaze",
+    "gridworld-smaze",
+    "gridworld-spiral",
+    "gridworld-twisty",
+    "gridworld-labyrinth",
+    "gridworld-loops",
+    "gridworld-zigzag",
+    "gridworld-impossible",
+    "gridworld-fourrooms",
     "pointmass-open",
     "pointmass-maze",
     "point-spiral11",
@@ -79,6 +88,8 @@ def make_env(
 ) -> Tuple[environment.Environment, environment.TEnvParams]:
     match env_spec:
         case "gridworld-open":
+            # 78x27 fully-open room. Optimal path (1,1)->(25,76) is 99 cells.
+            # The open-room member of the ~100-BFS standard suite.
             env = GridWorld(layout=MapLayout.LARGE_OPEN, include_goal_in_obs=include_goal_in_obs)
             env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
             return env, env.default_params
@@ -93,6 +104,62 @@ def make_env(
                 include_goal_in_obs=include_goal_in_obs,
                 goal_fixed=[23, 1],
             )
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-umaze":
+            # 35x37 single hairpin. Optimal path (1,1)->(1,33) is 100 cells.
+            env = GridWorld(layout=MapLayout.U_MAZE, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-smaze":
+            # 35x7 triple hairpin. Optimal path (1,1)->(5,33) is 100 cells.
+            env = GridWorld(layout=MapLayout.S_MAZE, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-spiral":
+            # 15x15 inward-coiling corridor. Optimal path (1,1)->(7,7) is
+            # 96 cells with no shortcuts.
+            env = GridWorld(layout=MapLayout.SPIRAL_MAZE, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-twisty":
+            # 17x17 perfect maze, single solution path + dead-end branches.
+            # Optimal path (1,1)->(11,3) is 100 cells.
+            env = GridWorld(layout=MapLayout.TWISTY_MAZE, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-labyrinth":
+            # 19x19 perfect maze, more dead ends than twisty. Optimal path
+            # (1,1)->(11,15) is 100 cells.
+            env = GridWorld(layout=MapLayout.LABYRINTH, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-loops":
+            # 19x19 maze WITH loops — multiple distinct routes between states.
+            # Optimal path (1,1)->(17,1) is 82 cells. The multimodal
+            # future-state distribution is the interesting stress test.
+            env = GridWorld(layout=MapLayout.LOOPS_MAZE, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-zigzag":
+            # 14x17 eight-corridor zigzag. Optimal path (1,1)->(15,1) is
+            # 102 cells.
+            env = GridWorld(layout=MapLayout.ZIGZAG_MAZE, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-impossible":
+            # 25x15 zigzag with the goal cell (3,12) sealed inside the first
+            # wall block — BFS start->goal is INFINITE, but the goal sits only
+            # ~11 cells from the start corridor. Reachable region spans ~100
+            # cells. Tests whether the agent lingers near the unreachable goal.
+            env = GridWorld(layout=MapLayout.IMPOSSIBLE_MAZE, include_goal_in_obs=include_goal_in_obs)
+            env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
+            return env, env.default_params
+        case "gridworld-fourrooms":
+            # 53x53 four-rooms, classic topology. Optimal path (1,1)->(51,51)
+            # is 100 cells with two symmetric routes — bimodal future-state
+            # distribution before the first doorway.
+            env = GridWorld(layout=MapLayout.FOUR_ROOMS_LARGE, include_goal_in_obs=include_goal_in_obs)
             env._goal_obs = _gridworld_goal_obs(env, include_goal_in_obs)
             return env, env.default_params
         case "pointmass-open":

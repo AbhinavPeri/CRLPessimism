@@ -765,3 +765,206 @@ def _fig_to_array(fig: Figure) -> np.ndarray:
     fig.canvas.draw()
     buf = np.asarray(fig.canvas.buffer_rgba())  # (H, W, 4)
     return buf[..., :3].copy()
+
+
+# =============================================================================
+# Data-only MI diagnostic
+#
+# Computes an empirical upper bound on what the contrastive critic CAN learn
+# from the buffer, independent of the trained model. For each future offset k,
+# bins (s_t, a_t, s_{t+k}) into a joint histogram and computes:
+#     I(s, a; g_k) = Σ p(s,a,g) log[ p(s,a,g) / (p(s,a) p(g)) ]   (nats)
+#     H(g_k)         (marginal goal entropy)
+#     H(g_k | s, a)  (conditional)
+# At convergence, the InfoNCE / binary_nce critic recovers at most I(s,a;g_k).
+# If this is small at the geometric-mean offset 1/(1-γ), the loss has nothing
+# to learn no matter how long you train.
+# =============================================================================
+
+MIDiagnosticsCompute = Callable[[Any, jax.Array], Tuple[jax.Array, jax.Array]]   # (buffer_state, key) -> (obs, actions)
+MIDiagnosticsDraw = Callable[[np.ndarray, np.ndarray], Figure]                    # (obs, actions) -> Figure
+
+_MI_DEFAULT_OFFSETS = (1, 2, 5, 10, 20, 50, 100, 200)
+
+
+def make_mi_diagnostics_renderer(
+    env: environment.Environment,
+    env_params: environment.EnvParams,
+    replay_buffer,
+    *,
+    env_spec: EnvSpec,
+    gamma: float,
+    offsets: Tuple[int, ...] = _MI_DEFAULT_OFFSETS,
+) -> Tuple[MIDiagnosticsCompute, MIDiagnosticsDraw]:
+    """Returns (compute, draw) for the data-only MI diagnostic.
+
+    Returns (None, None) for env types where binning isn't implemented yet
+    (pointmass, point-spiral). Runner should skip logging in that case.
+    """
+    if env_spec.startswith("gridworld"):
+        binner = _gridworld_binner(env, env_params)
+    elif env_spec.startswith("chain"):
+        binner = _chain_binner(env, env_params)
+    else:
+        return None, None
+
+    @jax.jit
+    def compute(buffer_state, key) -> Tuple[jax.Array, jax.Array]:
+        """Sample a fresh batch of trajectories. Returns observations and
+        actions as JAX arrays — the host does the binning and MI math."""
+        batch = replay_buffer.sample(buffer_state, key).experience
+        return batch.observation, batch.action
+
+    def draw(obs: np.ndarray, actions: np.ndarray) -> Figure:
+        return _mi_diagnostics_figure(
+            np.asarray(obs), np.asarray(actions), binner, gamma, offsets,
+        )
+
+    return compute, draw
+
+
+def _gridworld_binner(env: GridWorld, env_params) -> dict:
+    """State binner for gridworld envs. Returns dict with helpers + sizes."""
+    env_map = np.asarray(env.env_map)
+    H, W = env_map.shape
+    n_actions = int(env.action_space(env_params).n)
+
+    def state_to_bin(obs: np.ndarray) -> np.ndarray:
+        """obs shape (..., 2) in (y, x); returns flat cell index (...,)."""
+        y = obs[..., 0].astype(np.int64)
+        x = obs[..., 1].astype(np.int64)
+        return y * W + x
+
+    def action_to_bin(action: np.ndarray) -> np.ndarray:
+        return action.astype(np.int64)
+
+    return dict(
+        state_to_bin=state_to_bin,
+        action_to_bin=action_to_bin,
+        n_states=H * W,
+        n_actions=n_actions,
+        name="gridworld",
+    )
+
+
+def _chain_binner(env: ChainEnv, env_params) -> dict:
+    """State binner for chain envs. State is shape (1,) with the agent's position."""
+    length = env.length
+    n_actions = 2
+
+    def state_to_bin(obs: np.ndarray) -> np.ndarray:
+        return obs[..., 0].astype(np.int64)
+
+    def action_to_bin(action: np.ndarray) -> np.ndarray:
+        return action.astype(np.int64)
+
+    return dict(
+        state_to_bin=state_to_bin,
+        action_to_bin=action_to_bin,
+        n_states=length,
+        n_actions=n_actions,
+        name="chain",
+    )
+
+
+def _empirical_mi_and_entropies(
+    s_bins: np.ndarray, a_bins: np.ndarray, g_bins: np.ndarray,
+    n_states: int, n_actions: int,
+) -> Tuple[float, float, float]:
+    """Joint binning + MI in nats. All inputs are flat int arrays of equal length.
+    Returns (I(s,a;g), H(g), H(g|s,a)). For sparse joints we keep only nonzero
+    bins to avoid 0·log0 hazards and a 625·4·625 = 1.56M dense allocation.
+    """
+    sa_flat = s_bins * n_actions + a_bins                       # (N,)
+    n_sa = n_states * n_actions
+
+    # Encode (sa, g) into a single int for np.bincount.
+    joint_idx = sa_flat * n_states + g_bins
+    joint_counts = np.bincount(joint_idx, minlength=n_sa * n_states)
+    total = joint_counts.sum()
+    if total == 0:
+        return 0.0, 0.0, 0.0
+
+    p_joint = joint_counts / total
+    p_joint_mat = p_joint.reshape(n_sa, n_states)
+    p_sa = p_joint_mat.sum(axis=1)                              # (n_sa,)
+    p_g = p_joint_mat.sum(axis=0)                               # (n_states,)
+
+    # Nonzero joint cells only.
+    nz = joint_counts.nonzero()[0]
+    p_nz = p_joint[nz]
+    sa_idx_nz = nz // n_states
+    g_idx_nz = nz % n_states
+
+    log_p_joint = np.log(p_nz)
+    log_p_sa = np.log(p_sa[sa_idx_nz])
+    log_p_g = np.log(p_g[g_idx_nz])
+
+    mi = float(np.sum(p_nz * (log_p_joint - log_p_sa - log_p_g)))
+
+    p_g_nz = p_g[p_g > 0]
+    h_g = float(-np.sum(p_g_nz * np.log(p_g_nz)))
+
+    # H(g|s,a) = H(s,a,g) − H(s,a) = (mi-based identity) H(g) − I(s,a;g).
+    h_g_given_sa = h_g - mi
+    return mi, h_g, h_g_given_sa
+
+
+def _mi_diagnostics_figure(
+    obs: np.ndarray, actions: np.ndarray, binner: dict, gamma: float,
+    offsets: Tuple[int, ...],
+) -> Figure:
+    """obs shape (B, T, obs_dim); actions shape (B, T)."""
+    B, T = obs.shape[:2]
+    state_bins = binner["state_to_bin"](obs)                    # (B, T)
+    action_bins = binner["action_to_bin"](actions)              # (B, T)
+    n_states = binner["n_states"]
+    n_actions = binner["n_actions"]
+
+    ks: list[int] = []
+    mi_vals: list[float] = []
+    h_g_vals: list[float] = []
+    h_cond_vals: list[float] = []
+    for k in offsets:
+        if k >= T:
+            continue
+        s = state_bins[:, : T - k].reshape(-1)
+        a = action_bins[:, : T - k].reshape(-1)
+        g = state_bins[:, k:].reshape(-1)
+        mi, h_g, h_cond = _empirical_mi_and_entropies(s, a, g, n_states, n_actions)
+        ks.append(k)
+        mi_vals.append(mi)
+        h_g_vals.append(h_g)
+        h_cond_vals.append(h_cond)
+
+    gamma_mean_k = 1.0 / max(1e-6, 1.0 - gamma)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4), dpi=120)
+
+    ax1.plot(ks, mi_vals, marker="o", color="tab:blue", linewidth=1.8)
+    ax1.set_xscale("log")
+    ax1.set_xlabel("future offset k")
+    ax1.set_ylabel("I(s, a; g_k)  [nats]")
+    ax1.set_title("Mutual information vs future offset")
+    ax1.grid(alpha=0.3)
+    ax1.axvline(gamma_mean_k, color="black", linestyle="--", alpha=0.6,
+                label=f"γ={gamma:.3f} → mean k={gamma_mean_k:.1f}")
+    ax1.legend(loc="best", fontsize=9)
+
+    ax2.plot(ks, h_g_vals, marker="o", color="tab:orange", label="H(g_k)", linewidth=1.8)
+    ax2.plot(ks, h_cond_vals, marker="s", color="tab:green", label="H(g_k | s, a)", linewidth=1.8)
+    ax2.set_xscale("log")
+    ax2.set_xlabel("future offset k")
+    ax2.set_ylabel("entropy  [nats]")
+    ax2.set_title("Marginal vs conditional goal entropy")
+    ax2.axvline(gamma_mean_k, color="black", linestyle="--", alpha=0.6)
+    ax2.grid(alpha=0.3)
+    ax2.legend(loc="best", fontsize=9)
+
+    fig.suptitle(
+        f"MI diagnostics  —  env={binner['name']}, batch={B}×{T}, "
+        f"|S|={n_states}, |A|={n_actions}",
+        fontsize=10,
+    )
+    fig.tight_layout()
+    return fig

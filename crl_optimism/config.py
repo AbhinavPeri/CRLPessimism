@@ -31,19 +31,29 @@ class TrainingConfig:
     traj_length: int = 500
     replay_capacity: int = 300_000     # number of trajectories the buffer holds
     replay_min_size: int = 10_000        # min trajectories before sampling allowed
-    replay_batch_size: int = 512     # trajectories per sample
+    replay_batch_size: int = 256     # trajectories per sample
 
     # Training Config
     env_spec: EnvSpec = "gridworld-open"
     seed: int = 0
     num_envs: int = 1000
-    num_train_steps: int = 100_000_000   # gradient updates total
-    eval_every: int = 2_000_000         # epochs per scan block; also wandb log cadence
+    num_train_steps: int = 10_000_000   # gradient updates total
+    eval_every: int = 100_000         # epochs per scan block; also wandb log cadence
     warmup_gradient_steps: int = 500_000  # SGCRL-style: online_collect uses uniform
                                           # random actions until gradient_steps exceeds
-                                          # this threshold, then switches to the learned
-                                          # actor. Avoids polluting the buffer with
-                                          # untrained-actor "stuck against wall" data.
+                                          # this threshold, then switches to the
+                                          # behavior_policy below. Avoids polluting the
+                                          # buffer with untrained-actor "stuck against
+                                          # wall" data.
+    behavior_policy: str = "learned"  # post-warmup online collection policy:
+                                      #   "random"  — uniform random actions
+                                      #   "optimal" — BFS oracle (ε-greedy if
+                                      #               oracle_epsilon > 0)
+                                      #   "learned" — the trained actor (SGCRL default)
+                                      # Warmup always uses uniform random regardless.
+    oracle_epsilon: float = 0.0       # ε for behavior_policy="optimal": with prob ε
+                                      # the oracle emits a uniform random action.
+                                      # Ignored for other behavior policies.
 
     # Logging / experiment
     wandb_project: str = "crl-pessimism"

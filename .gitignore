@@ -3,3 +3,5 @@ wandb/
 .idea/
 __pycache__
 .fleet/
+sweep_logs/
+sweeps/

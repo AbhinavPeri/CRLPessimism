@@ -44,6 +44,15 @@ class MapLayout(str, Enum):
     HALLWAY = "hallway"
     LARGE_OPEN = "large_open"
     BIG_MAZE = "big_maze"
+    U_MAZE = "u_maze"
+    S_MAZE = "s_maze"
+    SPIRAL_MAZE = "spiral_maze"
+    TWISTY_MAZE = "twisty_maze"
+    LABYRINTH = "labyrinth"
+    LOOPS_MAZE = "loops_maze"
+    ZIGZAG_MAZE = "zigzag_maze"
+    IMPOSSIBLE_MAZE = "impossible_maze"
+    FOUR_ROOMS_LARGE = "four_rooms_large"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,25 +116,37 @@ x           x
 x           x
 xxxxxxxxxxxxx"""
 
-# 24 cols x 16 rows, fully open interior. Spawn (1, 1) and goal (14, 22)
-# are placed at opposite corners.
+# 78 cols x 27 rows, fully open interior. Spawn (1, 1) and goal (25, 76) at
+# opposite corners — Manhattan distance 99, the open-room member of the
+# ~100-BFS standard suite.
 _LARGE_OPEN_MAP = """
-xxxxxxxxxxxxxxxxxxxxxxxx
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-x                      x
-xxxxxxxxxxxxxxxxxxxxxxxx"""
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+x                                                                            x
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""
 
 # 25 cols x 25 rows zigzag corridor. Horizontal walls at rows 4, 8, 12, 16, 20
 # with doors alternating right/left/right/left/right. Shortest path from
@@ -158,13 +179,275 @@ x                       x
 xxxxxxxxxxxxxxxxxxxxxxxxx"""
 
 
+# 36x38 U-maze: a single hairpin with a 3-cell-wide corridor. Down the left
+# arm (cols 1-3), across the bottom (rows 34-36), up the right arm (cols
+# 32-34). Shortest path (1,1)->(1,34) is 99 cells.
+_U_MAZE_MAP = """
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x   xxxxxxxxxxxxxxxxxxxxxxxxxxxx   x
+x                                  x
+x                                  x
+x                                  x
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""
+
+# 35x7 S-maze: three single-cell corridors (rows 1, 3, 5) joined by doors on
+# alternating sides. Shortest path (1,1)->(5,33) is 100 cells.
+_S_MAZE_MAP = """
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+x                                 x
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx x
+x                                 x
+x xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+x                                 x
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""
+
+# 15x15 spiral: a single corridor coiling inward clockwise from the outer ring
+# to the center. Shortest path (1,1)->(7,7) is 96 cells, no shortcuts.
+_SPIRAL_MAZE_MAP = """
+xxxxxxxxxxxxxxx
+x             x
+xxxxxxxxxxxxx x
+x           x x
+x xxxxxxxxx x x
+x x       x x x
+x x xxxxx x x x
+x x x   x x x x
+x x x xxx x x x
+x x x     x x x
+x x xxxxxxx x x
+x x         x x
+x xxxxxxxxxxx x
+x             x
+xxxxxxxxxxxxxxx"""
+
+
+# 17x17 perfect maze (recursive-backtracker, seed 18). Single winding solution
+# path with a handful of dead-end branches — no loops. Shortest path
+# (1,1)->(11,3) is 100 cells. Stresses buffer coverage: a noisy policy spends
+# time in dead ends that aren't on the optimal route.
+_TWISTY_MAZE_MAP = """
+xxxxxxxxxxxxxxxxx
+x   x     x     x
+xxx x xxx xxxxx x
+x x x   x       x
+x x xxx xxxxxxx x
+x x     x       x
+x xxxxxxx xxxxxxx
+x   x     x     x
+x x x xxxxx xxx x
+x x   x   x   x x
+x xxxxx x xxx x x
+x x     x     x x
+x xxxxxxxxxxxxx x
+x               x
+xxxxxxxxxxxxxxx x
+x               x
+xxxxxxxxxxxxxxxxx"""
+
+# 19x19 perfect maze (recursive-backtracker, seed 18). Bigger version of
+# _TWISTY_MAZE_MAP with more dead ends. Shortest path (1,1)->(11,15) is 100.
+_LABYRINTH_MAP = """
+xxxxxxxxxxxxxxxxxxx
+x   x     x       x
+xxx x xxx xxxxxxx x
+x x x   x       x x
+x x xxx xxxxxxx x x
+x x     x       x x
+x xxxxxxx xxxxxxx x
+x   x     x       x
+x x x xxxxx x xxxxx
+x x   x     x     x
+x xxxxx xxxxxxxxx x
+x x             x x
+x xxxxxxxxxxxxxxx x
+x                 x
+xxxxxxxxxxxxxxxxx x
+x           x     x
+x x xxxxxxxxx xxxxx
+x x               x
+xxxxxxxxxxxxxxxxxxx"""
+
+# 19x19 maze WITH loops (recursive-backtracker + ~10% extra walls removed,
+# seed 53). 32 junction cells — there are multiple distinct routes between
+# most pairs of states. Shortest path (1,1)->(17,1) is 82. The multimodal
+# future-state distribution makes this the interesting stress test for the
+# contrastive critic (a single (s,a) can lead to several disjoint regions).
+_LOOPS_MAZE_MAP = """
+xxxxxxxxxxxxxxxxxxx
+x   x         x   x
+xxx xxxxx xxx x x x
+x x       x x x x x
+x xxxxxxxxx x x xxx
+x           x x   x
+x x x x x xxx x   x
+x     x       x x x
+xxxxx xxxxxx xx x x
+x   x x   x     x x
+x x x x x x xxx   x
+x x x       x x   x
+x x xxxxxxxxx x x x
+x x     x     x x x
+x x xxx x xxx x   x
+x x   x x x   x   x
+x xxx xxx x xxxxx x
+x   x     x       x
+xxxxxxxxxxxxxxxxxxx"""
+
+
+# 14x17 zigzag: eight single-cell corridors joined by doors on alternating
+# sides. Shortest path (1,1)->(15,1) is 102 cells.
+_ZIGZAG_MAZE_MAP = """
+xxxxxxxxxxxxxx
+x            x
+xxxxxxxxxxxx x
+x            x
+x xxxxxxxxxxxx
+x            x
+xxxxxxxxxxxx x
+x            x
+x xxxxxxxxxxxx
+x            x
+xxxxxxxxxxxx x
+x            x
+x xxxxxxxxxxxx
+x            x
+xxxxxxxxxxxx x
+x            x
+xxxxxxxxxxxxxx"""
+
+# 25x15 impossible maze: a 4-corridor zigzag with 3-thick walls. The goal
+# (3, 12) is a single open cell embedded in the first wall block, sealed on
+# all four sides. BFS start->goal is infinite, but the goal sits only ~11
+# cells from the start corridor — the agent can repeatedly get *near* the
+# goal (cell (1,12) is directly above it) without ever reaching it. Tests
+# whether the policy/critic make the agent linger by the unreachable goal.
+# Reachable region still spans ~100 cells.
+_IMPOSSIBLE_MAZE_MAP = """
+xxxxxxxxxxxxxxxxxxxxxxxxx
+x                       x
+xxxxxxxxxxxxxxxxxxxxxxx x
+xxxxxxxxxxxx xxxxxxxxxx x
+xxxxxxxxxxxxxxxxxxxxxxx x
+x                       x
+x xxxxxxxxxxxxxxxxxxxxxxx
+x xxxxxxxxxxxxxxxxxxxxxxx
+x xxxxxxxxxxxxxxxxxxxxxxx
+x                       x
+xxxxxxxxxxxxxxxxxxxxxxx x
+xxxxxxxxxxxxxxxxxxxxxxx x
+xxxxxxxxxxxxxxxxxxxxxxx x
+x                       x
+xxxxxxxxxxxxxxxxxxxxxxxxx"""
+
+
+# 53x53 four-rooms: four 25x25 rooms split by a central cross of walls, with
+# one doorway per wall segment (classic four-rooms topology). Shortest path
+# (1,1)->(51,51) is 100 cells — there are two symmetric routes (via the
+# top-right room or the bottom-left room), so the future-state distribution
+# is genuinely bimodal at states before the first doorway.
+_FOUR_ROOMS_LARGE_MAP = """
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                                                   x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+xxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxx
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                                                   x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+x                         x                         x
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""
+
+
 LAYOUTS: dict[MapLayout, LayoutSpec] = {
     MapLayout.FOUR_ROOMS: LayoutSpec(_FOUR_ROOMS_MAP, (4, 1), (8, 9)),
     MapLayout.EMPTY: LayoutSpec(_EMPTY_MAP, (1, 1), (11, 11)),
     MapLayout.TWO_ROOMS: LayoutSpec(_TWO_ROOMS_MAP, (3, 1), (3, 11)),
     MapLayout.HALLWAY: LayoutSpec(_HALLWAY_MAP, (2, 1), (2, 11)),
-    MapLayout.LARGE_OPEN: LayoutSpec(_LARGE_OPEN_MAP, (1, 1), (14, 22)),
+    MapLayout.LARGE_OPEN: LayoutSpec(_LARGE_OPEN_MAP, (1, 1), (25, 76)),
     MapLayout.BIG_MAZE: LayoutSpec(_BIG_MAZE_MAP, (1, 1), (23, 23)),
+    MapLayout.U_MAZE: LayoutSpec(_U_MAZE_MAP, (1, 1), (1, 34)),
+    MapLayout.S_MAZE: LayoutSpec(_S_MAZE_MAP, (1, 1), (5, 33)),
+    MapLayout.SPIRAL_MAZE: LayoutSpec(_SPIRAL_MAZE_MAP, (1, 1), (7, 7)),
+    MapLayout.TWISTY_MAZE: LayoutSpec(_TWISTY_MAZE_MAP, (1, 1), (11, 3)),
+    MapLayout.LABYRINTH: LayoutSpec(_LABYRINTH_MAP, (1, 1), (11, 15)),
+    MapLayout.LOOPS_MAZE: LayoutSpec(_LOOPS_MAZE_MAP, (1, 1), (17, 1)),
+    MapLayout.ZIGZAG_MAZE: LayoutSpec(_ZIGZAG_MAZE_MAP, (1, 1), (15, 1)),
+    MapLayout.IMPOSSIBLE_MAZE: LayoutSpec(_IMPOSSIBLE_MAZE_MAP, (1, 1), (3, 12)),
+    MapLayout.FOUR_ROOMS_LARGE: LayoutSpec(_FOUR_ROOMS_LARGE_MAP, (1, 1), (51, 51)),
 }
 
 
